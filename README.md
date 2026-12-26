@@ -74,7 +74,7 @@ Run the same command again. Every file is replaced, and your settings in `mbm_co
 By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
 
 ```bash
-libnima nimaltd/modbus-master --ref 1cf8697
+libnima nimaltd/modbus-master --ref 95f27ae
 ```
 
 ### Or copy the files in by hand
