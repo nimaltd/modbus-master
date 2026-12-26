@@ -53,13 +53,17 @@
 #define HAL_UART_STATE_READY    0x00000020U
 #define HAL_UART_STATE_BUSY_RX  0x00000022U
 
-/* Only the newer families have a FIFO. The tests build with one and without. */
+/* Only the newer families have a FIFO, and a request that empties the receiver alone. The
+   tests build with both and without. */
 #ifndef STUB_NO_FIFO
-#define UART_FIFOMODE_ENABLE    0x20000000U
+#define UART_FIFOMODE_ENABLE            0x20000000U
+#define UART_RXDATA_FLUSH_REQUEST       0x00000008U
+#define __HAL_UART_SEND_REQ(h, request) uart_flush(h)
+#else
+#define __HAL_UART_FLUSH_DRREGISTER(h)  uart_flush(h)
 #endif
 
 #define __HAL_UART_CLEAR_OREFLAG(h)     uart_clear_overrun(h)
-#define __HAL_UART_FLUSH_DRREGISTER(h)  uart_flush(h)
 
 /* What a build with MBM_TRANSFER_DMA uses on top. */
 #define UART_IT_PE                      0x00000028U

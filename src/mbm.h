@@ -142,27 +142,37 @@ typedef enum
 
 /*****************************************************************************************************/
 /**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    UART_HandleTypeDef *huart;                    /**< The UART. NULL until mbm_init() has worked.   */
+    GPIO_TypeDef       *de_port;                  /**< Port of the driver enable, NULL without one.  */
+    uint16_t           de_pin;                    /**< Its pin.                                      */
+    uint16_t           gap;                       /**< The silence before a request, in ms.          */
+    osal_mutex_t       mutex;                     /**< Lets one waiting call have the bus at a time. */
+    uint16_t           *values;                   /**< Where what is read goes, the caller's.        */
+    uint16_t           count;                     /**< How many.                                     */
+    uint16_t           send_len;                  /**< Bytes of the request.                         */
+    uint16_t           answer_len;                /**< Bytes of the answer, 0 after a broadcast.     */
+    __IO uint32_t      start;                     /**< HAL_GetTick() when the step began.            */
+    __IO uint8_t       step;                      /**< What the job is doing.                        */
+    __IO bool          waited;                    /**< The job is one a call waits for.              */
+    mbm_err_t          result;                    /**< How the last job ended.                       */
+    uint8_t            request[MBM_REQUEST_SIZE]; /**< How the request began.                        */
+    uint8_t            frame[MBM_FRAME_SIZE];     /**< The request, then the answer.                 */
+
+} mbm_priv_t;
+
+/*****************************************************************************************************/
+/**
  * @brief A Modbus master. Declare one for each UART and hand it to mbm_init().
  *
  * Everything in it belongs to the library.
  */
 typedef struct
 {
-    UART_HandleTypeDef *huart;     /**< The UART. NULL until mbm_init() has worked.      */
-    GPIO_TypeDef       *de_port;   /**< Port of the driver enable, NULL without one.     */
-    uint16_t           de_pin;     /**< Its pin.                                         */
-    uint16_t           gap;        /**< The silence before a request, in milliseconds.   */
-    osal_mutex_t       mutex;      /**< Lets one waiting call have the bus at a time.    */
-    uint16_t           *values;    /**< Where what is read goes, in the caller's buffer. */
-    uint16_t           count;      /**< How many.                                        */
-    uint16_t           send_len;   /**< Bytes of the request.                            */
-    uint16_t           answer_len; /**< Bytes of the answer, 0 after a broadcast.        */
-    __IO uint32_t      start;      /**< HAL_GetTick() when the step began.               */
-    __IO uint8_t       step;       /**< What the job is doing.                           */
-    __IO bool          waited;     /**< The job is one a call waits for.                 */
-    mbm_err_t          result;     /**< How the last job ended.                          */
-    uint8_t            request[MBM_REQUEST_SIZE]; /**< How the request began.            */
-    uint8_t            frame[MBM_FRAME_SIZE];     /**< The request, then the answer.     */
+    mbm_priv_t priv; /**< The library's own. */
 
 } mbm_t;
 

@@ -246,7 +246,7 @@ void osal_pause(void)
 
 osal_err_t osal_mutex_create(osal_mutex_t *mutex)
 {
-    TEST_ASSERT_EQUAL_PTR(&bus.mutex, mutex);
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.mutex, mutex);
     mutex_made = (create_answer == OSAL_ERR_NONE);
 
     return create_answer;
@@ -254,7 +254,7 @@ osal_err_t osal_mutex_create(osal_mutex_t *mutex)
 
 osal_err_t osal_mutex_lock(osal_mutex_t *mutex, uint32_t timeout_ms)
 {
-    TEST_ASSERT_EQUAL_PTR(&bus.mutex, mutex);
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.mutex, mutex);
     TEST_ASSERT_EQUAL_HEX32(HAL_MAX_DELAY, timeout_ms);
     TEST_ASSERT_TRUE(mutex_made);
     TEST_ASSERT_FALSE(mutex_held);
@@ -265,7 +265,7 @@ osal_err_t osal_mutex_lock(osal_mutex_t *mutex, uint32_t timeout_ms)
 
 void osal_mutex_unlock(osal_mutex_t *mutex)
 {
-    TEST_ASSERT_EQUAL_PTR(&bus.mutex, mutex);
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.mutex, mutex);
     TEST_ASSERT_TRUE(mutex_held);
     mutex_held = false;
 }

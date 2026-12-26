@@ -24,6 +24,7 @@ call with its new one, under "Coming from version 1".
   metal, FreeRTOS and ThreadX.
 - The repository is called modbus-master. It was master-modbus, and the old address
   leads to it.
+- Everything in an `mbm_t` is the library's own, and is in its member `priv` now.
 - The licence is Apache 2.0.
 
 ### Added
@@ -41,6 +42,7 @@ call with its new one, under "Coming from version 1".
 - A request right after an answer left no silence between the two, and slaves took
   them for one frame.
 - An answer to an earlier request could pass for the one to this.
+- The first 2.0.0 did not compile for the STM32F030 and F070.
 
 ## [1.3.2] - 2022-09-10
 

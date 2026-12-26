@@ -26,7 +26,7 @@ It reads and writes energy meters, drives, sensors, relay boards and PLCs. The b
 - Small: about 2 KB of flash, and 300 bytes of RAM for each bus
 - Unit tested on every commit
 
-Modbus ASCII and Modbus TCP are not in it, and neither is a slave.
+Modbus ASCII and Modbus TCP are not in it. For a slave there is [modbus-slave](https://github.com/nimaltd/modbus-slave).
 
 ---
 

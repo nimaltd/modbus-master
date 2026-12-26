@@ -137,12 +137,12 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
     assert_param(huart != NULL);
 
     /* No UART marks the handle as not set up, and every call refuses it. */
-    handle->huart   = NULL;
-    handle->de_port = de_port;
-    handle->de_pin  = de_pin;
-    handle->step    = (uint8_t)MBM_STEP_IDLE;
-    handle->waited  = false;
-    handle->result  = MBM_ERR_INVALID;
+    handle->priv.huart   = NULL;
+    handle->priv.de_port = de_port;
+    handle->priv.de_pin  = de_pin;
+    handle->priv.step    = (uint8_t)MBM_STEP_IDLE;
+    handle->priv.waited  = false;
+    handle->priv.result  = MBM_ERR_INVALID;
 
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
@@ -165,15 +165,15 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
         }
 #endif
 
-        if (osal_mutex_create(&handle->mutex) != OSAL_ERR_NONE)
+        if (osal_mutex_create(&handle->priv.mutex) != OSAL_ERR_NONE)
         {
             err = MBM_ERR_MUTEX;
             break;
         }
 
         /* A tick may end right after it began, so the count of them is passed. */
-        gap         = ((MBM_GAP_TENTHS * MBM_CHAR_BITS * 100U) / huart->Init.BaudRate) + 1U;
-        handle->gap = (uint16_t)((gap > MBM_GAP_MIN_MS) ? gap : MBM_GAP_MIN_MS);
+        gap              = ((MBM_GAP_TENTHS * MBM_CHAR_BITS * 100U) / huart->Init.BaudRate) + 1U;
+        handle->priv.gap = (uint16_t)((gap > MBM_GAP_MIN_MS) ? gap : MBM_GAP_MIN_MS);
 
 #ifdef UART_FIFOMODE_ENABLE
         /* With the FIFO on, the HAL looks at the bytes only when enough of them are
@@ -182,7 +182,7 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
 #endif
 
         /* Whatever ran on the UART is over, and its receiver is free. */
-        handle->huart = huart;
+        handle->priv.huart = huart;
         mbm_end(handle, MBM_ERR_NONE);
         err = MBM_ERR_NONE;
     }
@@ -203,37 +203,46 @@ void mbm_irq(mbm_t *handle)
 
     assert_param(handle != NULL);
 
-    if (handle->step == (uint8_t)MBM_STEP_SEND)
+    if (handle->priv.step == (uint8_t)MBM_STEP_SEND)
     {
         /* The last bit is out. A slave may answer 3.5 characters from now. */
         mbm_drive(handle, GPIO_PIN_RESET);
-        handle->start = HAL_GetTick();
+        handle->priv.start = HAL_GetTick();
 
-        if (handle->answer_len == 0U)
+        if (handle->priv.answer_len == 0U)
         {
-            handle->step = (uint8_t)MBM_STEP_QUIET;
+            handle->priv.step = (uint8_t)MBM_STEP_QUIET;
         }
         else
         {
             /* What the receiver heard of the request, when it stays on meanwhile. */
-            __HAL_UART_CLEAR_OREFLAG(handle->huart);
-            __HAL_UART_FLUSH_DRREGISTER(handle->huart);
+            __HAL_UART_CLEAR_OREFLAG(handle->priv.huart);
+
+            /* The HAL's own flush would do on every family, but it empties the transmitter
+               too, and does not compile for an STM32F030 or F070, which cannot. */
+#ifdef UART_RXDATA_FLUSH_REQUEST
+            __HAL_UART_SEND_REQ(handle->priv.huart, UART_RXDATA_FLUSH_REQUEST);
+#else
+            __HAL_UART_FLUSH_DRREGISTER(handle->priv.huart);
+#endif
 
 #if (MBM_TRANSFER == MBM_TRANSFER_DMA)
-            status = HAL_UART_Receive_DMA(handle->huart, handle->frame, handle->answer_len);
+            status = HAL_UART_Receive_DMA(handle->priv.huart, handle->priv.frame,
+                                          handle->priv.answer_len);
 
             /* With these on, the HAL ends a reception by DMA at the first byte with some
                noise on it, right or wrong. The CRC is the better judge. */
-            __HAL_UART_DISABLE_IT(handle->huart, UART_IT_PE);
-            __HAL_UART_DISABLE_IT(handle->huart, UART_IT_ERR);
+            __HAL_UART_DISABLE_IT(handle->priv.huart, UART_IT_PE);
+            __HAL_UART_DISABLE_IT(handle->priv.huart, UART_IT_ERR);
 #else
-            status = HAL_UART_Receive_IT(handle->huart, handle->frame, handle->answer_len);
+            status = HAL_UART_Receive_IT(handle->priv.huart, handle->priv.frame,
+                                         handle->priv.answer_len);
 #endif
 
             /* Refused, the step stays, and mbm_process() finds that it takes too long. */
             if (status == HAL_OK)
             {
-                handle->step = (uint8_t)MBM_STEP_RECEIVE;
+                handle->priv.step = (uint8_t)MBM_STEP_RECEIVE;
             }
         }
     }
@@ -261,14 +270,14 @@ mbm_err_t mbm_read(mbm_t *handle, uint8_t slave, mbm_function_t function, uint16
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
     {
-        if (handle->huart == NULL)
+        if (handle->priv.huart == NULL)
         {
             break;
         }
 
         /* For ever is safe: whoever has the bus gives it back when its own job has
            ended, and that has a time. */
-        if (osal_mutex_lock(&handle->mutex, HAL_MAX_DELAY) != OSAL_ERR_NONE)
+        if (osal_mutex_lock(&handle->priv.mutex, HAL_MAX_DELAY) != OSAL_ERR_NONE)
         {
             err = MBM_ERR_MUTEX;
             break;
@@ -276,16 +285,16 @@ mbm_err_t mbm_read(mbm_t *handle, uint8_t slave, mbm_function_t function, uint16
 
         /* Marked as waited for, so mbm_process() from another thread leaves the job
            alone. A call refused started nothing, so there is nothing to wait for. */
-        handle->waited = true;
-        err            = mbm_read_nb(handle, slave, function, address, values, count);
+        handle->priv.waited = true;
+        err                 = mbm_read_nb(handle, slave, function, address, values, count);
 
         if (err == MBM_ERR_NONE)
         {
             err = mbm_finish(handle);
         }
 
-        handle->waited = false;
-        osal_mutex_unlock(&handle->mutex);
+        handle->priv.waited = false;
+        osal_mutex_unlock(&handle->priv.mutex);
     }
     while (false);
 
@@ -314,14 +323,14 @@ mbm_err_t mbm_write(mbm_t *handle, uint8_t slave, mbm_function_t function, uint1
     /* Runs once. A check that fails breaks out to the one return at the end. */
     do
     {
-        if (handle->huart == NULL)
+        if (handle->priv.huart == NULL)
         {
             break;
         }
 
         /* For ever is safe: whoever has the bus gives it back when its own job has
            ended, and that has a time. */
-        if (osal_mutex_lock(&handle->mutex, HAL_MAX_DELAY) != OSAL_ERR_NONE)
+        if (osal_mutex_lock(&handle->priv.mutex, HAL_MAX_DELAY) != OSAL_ERR_NONE)
         {
             err = MBM_ERR_MUTEX;
             break;
@@ -329,16 +338,16 @@ mbm_err_t mbm_write(mbm_t *handle, uint8_t slave, mbm_function_t function, uint1
 
         /* Marked as waited for, so mbm_process() from another thread leaves the job
            alone. A call refused started nothing, so there is nothing to wait for. */
-        handle->waited = true;
-        err            = mbm_write_nb(handle, slave, function, address, values, count);
+        handle->priv.waited = true;
+        err                 = mbm_write_nb(handle, slave, function, address, values, count);
 
         if (err == MBM_ERR_NONE)
         {
             err = mbm_finish(handle);
         }
 
-        handle->waited = false;
-        osal_mutex_unlock(&handle->mutex);
+        handle->priv.waited = false;
+        osal_mutex_unlock(&handle->priv.mutex);
     }
     while (false);
 
@@ -375,7 +384,7 @@ mbm_err_t mbm_read_nb(mbm_t *handle, uint8_t slave, mbm_function_t function, uin
             !mbm_fits(handle, function, address, count))
         {
             /* mbm_process() reports it too. */
-            handle->result = err;
+            handle->priv.result = err;
             break;
         }
 
@@ -387,15 +396,15 @@ mbm_err_t mbm_read_nb(mbm_t *handle, uint8_t slave, mbm_function_t function, uin
 
         /* No break from here on: the bus is taken, and mbm_start() gives it back when
            the job cannot start. */
-        handle->request[0] = slave;
-        handle->request[1] = (uint8_t)function;
-        mbm_put(&handle->request[2], address);
-        mbm_put(&handle->request[4], count);
+        handle->priv.request[0] = slave;
+        handle->priv.request[1] = (uint8_t)function;
+        mbm_put(&handle->priv.request[2], address);
+        mbm_put(&handle->priv.request[4], count);
 
-        handle->values     = values;
-        handle->count      = count;
-        handle->answer_len = MBM_ANSWER_HEAD + MBM_CRC_SIZE;
-        handle->answer_len += (function <= MBM_READ_INPUTS) ? ((count + 7U) / 8U) : (2U * count);
+        handle->priv.values     = values;
+        handle->priv.count      = count;
+        handle->priv.answer_len = MBM_ANSWER_HEAD + MBM_CRC_SIZE;
+        handle->priv.answer_len += (function <= MBM_READ_INPUTS) ? ((count + 7U) / 8U) : (2U * count);
 
         err = mbm_start(handle, MBM_REQUEST_SIZE);
     }
@@ -436,7 +445,7 @@ mbm_err_t mbm_write_nb(mbm_t *handle, uint8_t slave, mbm_function_t function, ui
         if ((function < MBM_WRITE_COIL) || !mbm_fits(handle, function, address, count))
         {
             /* mbm_process() reports it too. */
-            handle->result = err;
+            handle->priv.result = err;
             break;
         }
 
@@ -449,7 +458,7 @@ mbm_err_t mbm_write_nb(mbm_t *handle, uint8_t slave, mbm_function_t function, ui
         /* No break from here on: the bus is taken, and mbm_start() gives it back when
            the job cannot start. */
         word = count;
-        data = &handle->frame[MBM_REQUEST_SIZE + 1U];
+        data = &handle->priv.frame[MBM_REQUEST_SIZE + 1U];
 
         if (function == MBM_WRITE_COIL)
         {
@@ -483,13 +492,13 @@ mbm_err_t mbm_write_nb(mbm_t *handle, uint8_t slave, mbm_function_t function, ui
             }
         }
 
-        handle->request[0] = slave;
-        handle->request[1] = (uint8_t)function;
-        mbm_put(&handle->request[2], address);
-        mbm_put(&handle->request[4], word);
+        handle->priv.request[0] = slave;
+        handle->priv.request[1] = (uint8_t)function;
+        mbm_put(&handle->priv.request[2], address);
+        mbm_put(&handle->priv.request[4], word);
 
-        handle->frame[MBM_REQUEST_SIZE] = size;
-        handle->answer_len              = (slave == MBM_BROADCAST) ? 0U : MBM_ANSWER_WRITE;
+        handle->priv.frame[MBM_REQUEST_SIZE] = size;
+        handle->priv.answer_len              = (slave == MBM_BROADCAST) ? 0U : MBM_ANSWER_WRITE;
 
         /* The count of bytes is there only when bytes follow. */
         err = mbm_start(handle, MBM_REQUEST_SIZE + ((size > 0U) ? (size + 1U) : 0U));
@@ -658,7 +667,7 @@ static uint16_t mbm_count_max(mbm_function_t function)
  */
 static bool mbm_fits(const mbm_t *handle, mbm_function_t function, uint16_t address, uint16_t count)
 {
-    return (handle->huart != NULL) && (count > 0U) && (count <= mbm_count_max(function)) &&
+    return (handle->priv.huart != NULL) && (count > 0U) && (count <= mbm_count_max(function)) &&
            (((uint32_t)address + count) <= MBM_ADDRESS_END);
 }
 
@@ -677,10 +686,10 @@ static bool mbm_claim(mbm_t *handle)
     /* Two threads may ask at once, and only one may get it. */
     __disable_irq();
 
-    if (handle->step == (uint8_t)MBM_STEP_IDLE)
+    if (handle->priv.step == (uint8_t)MBM_STEP_IDLE)
     {
-        handle->step = (uint8_t)MBM_STEP_CLAIMED;
-        claimed      = true;
+        handle->priv.step = (uint8_t)MBM_STEP_CLAIMED;
+        claimed           = true;
     }
 
     __set_PRIMASK(primask);
@@ -701,17 +710,17 @@ static mbm_err_t mbm_start(mbm_t *handle, uint16_t len)
     mbm_err_t err;
     uint16_t  crc;
 
-    (void)memcpy(handle->frame, handle->request, MBM_REQUEST_SIZE);
+    (void)memcpy(handle->priv.frame, handle->priv.request, MBM_REQUEST_SIZE);
 
     /* The CRC is the one thing that goes out low byte first. */
-    crc                     = mbm_crc(handle->frame, len);
-    handle->frame[len]      = (uint8_t)crc;
-    handle->frame[len + 1U] = (uint8_t)(crc >> 8U);
-    handle->send_len        = len + MBM_CRC_SIZE;
-    handle->step            = (uint8_t)MBM_STEP_WAIT;
+    crc                          = mbm_crc(handle->priv.frame, len);
+    handle->priv.frame[len]      = (uint8_t)crc;
+    handle->priv.frame[len + 1U] = (uint8_t)(crc >> 8U);
+    handle->priv.send_len        = len + MBM_CRC_SIZE;
+    handle->priv.step            = (uint8_t)MBM_STEP_WAIT;
 
     /* The bus has mostly been silent for long enough, and the request goes out now. */
-    err = mbm_advance(handle, handle->waited);
+    err = mbm_advance(handle, handle->priv.waited);
 
     return (err == MBM_ERR_BUSY) ? MBM_ERR_NONE : err;
 }
@@ -757,15 +766,15 @@ static mbm_err_t mbm_advance(mbm_t *handle, bool waited)
        thread a job of its own. */
     __disable_irq();
 
-    step    = (mbm_step_t)handle->step;
-    elapsed = HAL_GetTick() - handle->start;
-    ours    = (handle->waited == waited);
+    step    = (mbm_step_t)handle->priv.step;
+    elapsed = HAL_GetTick() - handle->priv.start;
+    ours    = (handle->priv.waited == waited);
 
     __set_PRIMASK(primask);
 
     if (step == MBM_STEP_IDLE)
     {
-        err = handle->result;
+        err = handle->priv.result;
     }
     else if (ours)
     {
@@ -803,7 +812,7 @@ static mbm_err_t mbm_move(mbm_t *handle, mbm_step_t step, uint32_t elapsed)
         case MBM_STEP_WAIT:
             /* Every slave sees the end of a frame in a silence, so a request too close
                behind the last answer is lost on them. */
-            if (elapsed > handle->gap)
+            if (elapsed > handle->priv.gap)
             {
                 err = mbm_send(handle);
             }
@@ -811,7 +820,7 @@ static mbm_err_t mbm_move(mbm_t *handle, mbm_step_t step, uint32_t elapsed)
 
         case MBM_STEP_SEND:
             /* mbm_irq() ends this step. */
-            if (elapsed > (mbm_time(handle, handle->send_len) + MBM_MARGIN_MS))
+            if (elapsed > (mbm_time(handle, handle->priv.send_len) + MBM_MARGIN_MS))
             {
                 err = MBM_ERR_UART;
             }
@@ -851,14 +860,14 @@ static mbm_err_t mbm_send(mbm_t *handle)
     HAL_StatusTypeDef status;
 
     /* The step first: the interrupt that ends it may come before this returns. */
-    handle->start = HAL_GetTick();
-    handle->step  = (uint8_t)MBM_STEP_SEND;
+    handle->priv.start = HAL_GetTick();
+    handle->priv.step  = (uint8_t)MBM_STEP_SEND;
     mbm_drive(handle, GPIO_PIN_SET);
 
 #if (MBM_TRANSFER == MBM_TRANSFER_DMA)
-    status = HAL_UART_Transmit_DMA(handle->huart, handle->frame, handle->send_len);
+    status = HAL_UART_Transmit_DMA(handle->priv.huart, handle->priv.frame, handle->priv.send_len);
 #else
-    status = HAL_UART_Transmit_IT(handle->huart, handle->frame, handle->send_len);
+    status = HAL_UART_Transmit_IT(handle->priv.huart, handle->priv.frame, handle->priv.send_len);
 #endif
 
     if (status != HAL_OK)
@@ -883,20 +892,20 @@ static mbm_err_t mbm_receive(mbm_t *handle, uint32_t elapsed)
 
     /* In this order: the last byte may come in between, and then the next look at it
        finds the answer whole. */
-    bool     receiving = (handle->huart->RxState == HAL_UART_STATE_BUSY_RX);
+    bool     receiving = (handle->priv.huart->RxState == HAL_UART_STATE_BUSY_RX);
 #if (MBM_TRANSFER == MBM_TRANSFER_DMA)
-    uint16_t left      = (uint16_t)__HAL_DMA_GET_COUNTER(handle->huart->hdmarx);
+    uint16_t left      = (uint16_t)__HAL_DMA_GET_COUNTER(handle->priv.huart->hdmarx);
 #else
-    uint16_t left      = handle->huart->RxXferCount;
+    uint16_t left      = handle->priv.huart->RxXferCount;
 #endif
-    uint16_t received  = handle->answer_len - left;
+    uint16_t received  = handle->priv.answer_len - left;
 
     /* The first byte has to come in time, and the others have theirs on top. */
     uint32_t limit = MBM_TIMEOUT_MS;
 
     if ((received > 0U) || !receiving)
     {
-        limit += mbm_time(handle, handle->answer_len);
+        limit += mbm_time(handle, handle->priv.answer_len);
     }
 
     /* The DMA counts a byte when it takes it from the UART. That the last one is in
@@ -912,7 +921,7 @@ static mbm_err_t mbm_receive(mbm_t *handle, uint32_t elapsed)
     }
     else if ((received >= MBM_EXCEPTION_SIZE) && mbm_is_exception(handle))
     {
-        err = (mbm_err_t)(MBM_EXCEPTION_BASE + handle->frame[2]);
+        err = (mbm_err_t)(MBM_EXCEPTION_BASE + handle->priv.frame[2]);
     }
     else if (elapsed > limit)
     {
@@ -944,9 +953,10 @@ static mbm_err_t mbm_receive(mbm_t *handle, uint32_t elapsed)
  */
 static bool mbm_is_exception(const mbm_t *handle)
 {
-    const uint8_t *frame = handle->frame;
+    const uint8_t *frame = handle->priv.frame;
 
-    return (frame[0] == handle->request[0]) && (frame[1] == (handle->request[1] | MBM_EXCEPTION)) &&
+    return (frame[0] == handle->priv.request[0]) &&
+           (frame[1] == (handle->priv.request[1] | MBM_EXCEPTION)) &&
            (frame[2] > 0U) && (frame[2] <= MBM_EXCEPTION_MAX) &&
            (mbm_crc(frame, MBM_EXCEPTION_SIZE) == 0U);
 }
@@ -961,19 +971,20 @@ static bool mbm_is_exception(const mbm_t *handle)
 static mbm_err_t mbm_judge(const mbm_t *handle)
 {
     mbm_err_t err  = MBM_ERR_NONE;
-    bool      read = (handle->request[1] <= (uint8_t)MBM_READ_INPUT_REGS);
+    bool      read = (handle->priv.request[1] <= (uint8_t)MBM_READ_INPUT_REGS);
 
     /* Over a frame and its own CRC, the CRC is 0. */
-    if (mbm_crc(handle->frame, handle->answer_len) != 0U)
+    if (mbm_crc(handle->priv.frame, handle->priv.answer_len) != 0U)
     {
         err = MBM_ERR_CRC;
     }
-    else if (memcmp(handle->frame, handle->request, read ? 2U : MBM_REQUEST_SIZE) != 0)
+    else if (memcmp(handle->priv.frame, handle->priv.request, read ? 2U : MBM_REQUEST_SIZE) != 0)
     {
         /* From another slave, or to another request. A write comes back as it went. */
         err = MBM_ERR_ANSWER;
     }
-    else if (read && (handle->frame[2] != (handle->answer_len - MBM_ANSWER_HEAD - MBM_CRC_SIZE)))
+    else if (read &&
+             (handle->priv.frame[2] != (handle->priv.answer_len - MBM_ANSWER_HEAD - MBM_CRC_SIZE)))
     {
         err = MBM_ERR_ANSWER;
     }
@@ -993,21 +1004,21 @@ static mbm_err_t mbm_judge(const mbm_t *handle)
  */
 static void mbm_unpack(const mbm_t *handle)
 {
-    const uint8_t *data = &handle->frame[MBM_ANSWER_HEAD];
+    const uint8_t *data = &handle->priv.frame[MBM_ANSWER_HEAD];
     uint16_t      i;
 
-    if (handle->request[1] <= (uint8_t)MBM_READ_INPUTS)
+    if (handle->priv.request[1] <= (uint8_t)MBM_READ_INPUTS)
     {
-        for (i = 0U; i < handle->count; i++)
+        for (i = 0U; i < handle->priv.count; i++)
         {
-            handle->values[i] = (data[i / 8U] >> (i % 8U)) & 1U;
+            handle->priv.values[i] = (data[i / 8U] >> (i % 8U)) & 1U;
         }
     }
-    else if (handle->request[1] <= (uint8_t)MBM_READ_INPUT_REGS)
+    else if (handle->priv.request[1] <= (uint8_t)MBM_READ_INPUT_REGS)
     {
-        for (i = 0U; i < handle->count; i++)
+        for (i = 0U; i < handle->priv.count; i++)
         {
-            handle->values[i] = (uint16_t)((data[2U * i] << 8U) | data[(2U * i) + 1U]);
+            handle->priv.values[i] = (uint16_t)((data[2U * i] << 8U) | data[(2U * i) + 1U]);
         }
     }
     else
@@ -1027,14 +1038,14 @@ static void mbm_end(mbm_t *handle, mbm_err_t result)
 {
     /* Also when nothing went wrong: after an exception the UART still waits for the
        longer answer. */
-    (void)HAL_UART_Abort(handle->huart);
+    (void)HAL_UART_Abort(handle->priv.huart);
     mbm_drive(handle, GPIO_PIN_RESET);
 
     /* The silence before the next request is counted from here. The step last: with
        it, another thread may begin. */
-    handle->start  = HAL_GetTick();
-    handle->result = result;
-    handle->step   = (uint8_t)MBM_STEP_IDLE;
+    handle->priv.start  = HAL_GetTick();
+    handle->priv.result = result;
+    handle->priv.step   = (uint8_t)MBM_STEP_IDLE;
 }
 
 /*****************************************************************************************************/
@@ -1046,9 +1057,9 @@ static void mbm_end(mbm_t *handle, mbm_err_t result)
  */
 static void mbm_drive(const mbm_t *handle, GPIO_PinState state)
 {
-    if (handle->de_port != NULL)
+    if (handle->priv.de_port != NULL)
     {
-        HAL_GPIO_WritePin(handle->de_port, handle->de_pin, state);
+        HAL_GPIO_WritePin(handle->priv.de_port, handle->priv.de_pin, state);
     }
 }
 
@@ -1062,7 +1073,7 @@ static void mbm_drive(const mbm_t *handle, GPIO_PinState state)
  */
 static uint32_t mbm_time(const mbm_t *handle, uint16_t len)
 {
-    return (((uint32_t)len * MBM_CHAR_BITS * 1000U) / handle->huart->Init.BaudRate) + 1U;
+    return (((uint32_t)len * MBM_CHAR_BITS * 1000U) / handle->priv.huart->Init.BaudRate) + 1U;
 }
 
 /*****************************************************************************************************/
