@@ -42,3 +42,11 @@ mbm_suite(mbm_other_times
 # By DMA, with the times that ship.
 mbm_suite(mbm_dma
     MBM_CONFIG_H MBM_TRANSFER=MBM_TRANSFER_DMA MBM_TIMEOUT_MS=500U MBM_BROADCAST_MS=200U)
+
+# Both without an RTOS, where nothing sleeps.
+mbm_suite(mbm_bare
+    OSAL_RTOS=OSAL_RTOS_NONE)
+
+mbm_suite(mbm_bare_dma
+    OSAL_RTOS=OSAL_RTOS_NONE
+    MBM_CONFIG_H MBM_TRANSFER=MBM_TRANSFER_DMA MBM_TIMEOUT_MS=500U MBM_BROADCAST_MS=200U)

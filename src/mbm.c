@@ -171,6 +171,13 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
             break;
         }
 
+        /* What a thread sleeps on until the answer is in. */
+        if (osal_sem_create(&handle->priv.answered) != OSAL_ERR_NONE)
+        {
+            err = MBM_ERR_MUTEX;
+            break;
+        }
+
         /* A tick may end right after it began, so the count of them is passed. */
         gap              = ((MBM_GAP_TENTHS * MBM_CHAR_BITS * 100U) / huart->Init.BaudRate) + 1U;
         handle->priv.gap = (uint16_t)((gap > MBM_GAP_MIN_MS) ? gap : MBM_GAP_MIN_MS);
@@ -193,7 +200,7 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
 
 /*****************************************************************************************************/
 /**
- * @brief Go from sending to receiving. Call it from HAL_UART_TxCpltCallback().
+ * @brief Go from sending to receiving, or wake the thread that waits. From the UART's callbacks.
  *
  * @param[in,out] handle  Handle from mbm_init().
  */
@@ -245,6 +252,16 @@ void mbm_irq(mbm_t *handle)
                 handle->priv.step = (uint8_t)MBM_STEP_RECEIVE;
             }
         }
+    }
+    else if (handle->priv.step == (uint8_t)MBM_STEP_RECEIVE)
+    {
+        /* From HAL_UART_RxCpltCallback(): the answer is in. Nothing above calls the
+           RTOS, so without that callback the interrupt may have any priority. */
+        osal_sem_give(&handle->priv.answered);
+    }
+    else
+    {
+        /* No request is under way, so the callback is not about one. */
     }
 }
 
@@ -738,7 +755,13 @@ static mbm_err_t mbm_finish(mbm_t *handle)
 
     do
     {
+#if (OSAL_RTOS != OSAL_RTOS_NONE)
+        /* Until mbm_irq() says that the answer is in, or a tick at most, so it goes on
+           without that call too, and through the steps that end by the clock. */
+        (void)osal_sem_take(&handle->priv.answered, 1U);
+#else
         osal_pause();
+#endif
         err = mbm_advance(handle, true);
     }
     while (err == MBM_ERR_BUSY);

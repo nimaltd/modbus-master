@@ -20,8 +20,10 @@ call with its new one, under "Coming from version 1".
   `MBM_TRANSFER_DMA`. Version 1 had DMA only to send. The RS485 driver is turned
   around by an interrupt either way.
 - Coils and inputs come as one value each, not as eight in a byte.
-- Waits and the mutex go through [osal](https://github.com/nimaltd/osal), for bare
-  metal, FreeRTOS and ThreadX.
+- Waits and the mutex go through [osal](https://github.com/nimaltd/osal) 1.3.0 or
+  newer, for bare metal, FreeRTOS and ThreadX. With an RTOS, `mbm_irq()` in
+  `HAL_UART_RxCpltCallback()` ends a call when the answer is in, and not at the next
+  tick.
 - The repository is called modbus-master. It was master-modbus, and the old address
   leads to it.
 - Everything in an `mbm_t` is the library's own, and is in its member `priv` now.

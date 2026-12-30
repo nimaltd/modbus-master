@@ -139,7 +139,13 @@ static uint32_t collisions;
 static uint32_t bad_requests;
 
 /* The RTOS. */
-static bool       has_rtos;
+#define HAS_RTOS    (OSAL_RTOS != OSAL_RTOS_NONE)
+
+static osal_err_t sem_answer;
+static bool       sem_made;
+static bool       sem_given;
+static bool       rx_wired;     /* HAL_UART_RxCpltCallback() calls mbm_irq() too. */
+static bool       in_tx;        /* Where nothing of the RTOS may be called.       */
 static bool       mutex_made;
 static bool       mutex_held;
 static osal_err_t create_answer;
@@ -236,12 +242,56 @@ void osal_pause(void)
     pauses++;
 
     /* To the next tick, or one turn of a loop. */
-    spend(has_rtos ? (1000U - (now % 1000U)) : 20U);
+    spend(HAS_RTOS ? (1000U - (now % 1000U)) : 20U);
 
     if (other_thread != NULL)
     {
         other_thread();
     }
+}
+
+osal_err_t osal_sem_create(osal_sem_t *sem)
+{
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.answered, sem);
+    sem_made  = (sem_answer == OSAL_ERR_NONE);
+    sem_given = false;
+
+    return sem_answer;
+}
+
+osal_err_t osal_sem_take(osal_sem_t *sem, uint32_t timeout_ms)
+{
+    osal_err_t err = OSAL_ERR_NONE;
+    uint64_t   end = (now - (now % 1000U)) + (timeout_ms * 1000ULL);
+
+    TEST_ASSERT_TRUE(HAS_RTOS);
+    TEST_ASSERT_TRUE(sem_made);
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.answered, sem);
+    TEST_ASSERT_EQUAL_UINT32(0U, primask);
+    pauses++;
+
+    while (!sem_given && (now < end))
+    {
+        spend(1U);
+    }
+
+    err       = sem_given ? OSAL_ERR_NONE : OSAL_ERR_TIMEOUT;
+    sem_given = false;
+
+    if (other_thread != NULL)
+    {
+        other_thread();
+    }
+
+    return err;
+}
+
+void osal_sem_give(osal_sem_t *sem)
+{
+    TEST_ASSERT_EQUAL_PTR(&bus.priv.answered, sem);
+    TEST_ASSERT_TRUE(sem_made);
+    TEST_ASSERT_FALSE_MESSAGE(in_tx, "the RTOS was called from HAL_UART_TxCpltCallback()");
+    sem_given = true;
 }
 
 osal_err_t osal_mutex_create(osal_mutex_t *mutex)
@@ -458,6 +508,15 @@ static void slave_hears(const uint8_t *data, uint16_t size)
     }
 }
 
+/* HAL_UART_RxCpltCallback(), as the README shows it. */
+static void rx_complete(void)
+{
+    if (rx_wired)
+    {
+        mbm_irq(&bus);
+    }
+}
+
 /* A byte is in, from the bus or from the master itself. */
 static void receive(uint8_t byte)
 {
@@ -503,6 +562,7 @@ static void receive(uint8_t byte)
         if (uart.RxXferCount == 0U)
         {
             uart.RxState = HAL_UART_STATE_READY;
+            rx_complete();
         }
     }
 }
@@ -518,6 +578,7 @@ static void deliver(void)
     else if (USES_DMA && (uart.RxState == HAL_UART_STATE_BUSY_RX) && (dma_rx.Counter == 0U))
     {
         uart.RxState = HAL_UART_STATE_READY;
+        rx_complete();
     }
     else
     {
@@ -550,7 +611,9 @@ static void deliver(void)
         if (!tc_lost)
         {
             in_isr = true;
+            in_tx  = true;
             mbm_irq(&bus);
+            in_tx  = false;
             in_isr = false;
         }
     }
@@ -786,7 +849,11 @@ void setUp(void)
     too_close       = 0U;
     collisions      = 0U;
     bad_requests    = 0U;
-    has_rtos        = false;
+    sem_answer      = OSAL_ERR_NONE;
+    sem_made        = false;
+    sem_given       = false;
+    rx_wired        = true;
+    in_tx           = false;
     mutex_made      = false;
     mutex_held      = false;
     create_answer   = OSAL_ERR_NONE;
@@ -950,6 +1017,11 @@ static void test_no_init_and_no_mutex(void)
     TEST_ASSERT_EQUAL(MBM_ERR_INVALID, mbm_read(&bus, 17U, MBM_READ_COILS, 0U, values, 1U));
 
     create_answer = OSAL_ERR_NONE;
+    sem_answer    = OSAL_ERR_SEM;
+    TEST_ASSERT_EQUAL(MBM_ERR_MUTEX, mbm_init(&bus, &uart, &port, DE_PIN));
+    TEST_ASSERT_EQUAL(MBM_ERR_INVALID, mbm_read(&bus, 17U, MBM_READ_COILS, 0U, values, 1U));
+
+    sem_answer = OSAL_ERR_NONE;
     begin(9600U, false);
     lock_answer = OSAL_ERR_MUTEX;
     TEST_ASSERT_EQUAL(MBM_ERR_MUTEX, mbm_read(&bus, 17U, MBM_READ_COILS, 0U, values, 1U));
@@ -1194,7 +1266,7 @@ static void test_silence_between_two_frames(void)
     {
         for (uint32_t turn = 0U; turn < 20U; turn++)
         {
-            has_rtos = (turn % 2U) != 0U;
+            rx_wired = (turn % 2U) != 0U;
             now += any(1000U);
             begin(bauds[i], (turn % 4U) > 1U);
 
@@ -1209,7 +1281,7 @@ static void test_silence_between_two_frames(void)
     /* The other tests see too_close in tearDown(). And no longer than it has to be. */
     begin(115200U, false);
     latency  = 1000U;
-    has_rtos = false;
+    rx_wired = true;
     good(mbm_read(&bus, 17U, MBM_READ_COILS, 0U, values, 1U));
     {
         uint64_t start = now;
@@ -1217,7 +1289,8 @@ static void test_silence_between_two_frames(void)
         good(mbm_read(&bus, 17U, MBM_READ_COILS, 0U, values, 1U));
 
         /* The silence, 8 and 6 bytes, and the slave. */
-        TEST_ASSERT_TRUE((now - start) < (3000U + (14U * 87U) + 1000U + 200U));
+        TEST_ASSERT_TRUE((now - start) <
+                         ((HAS_RTOS ? 4000U : 3000U) + (14U * 87U) + 1000U + 200U));
     }
 }
 
@@ -1566,7 +1639,6 @@ static void test_a_call_that_waits_is_left_alone(void)
 {
     begin(9600U, false);
     other_thread = meddle;
-    has_rtos     = true;
     spend(100000U);
     good(mbm_read(&bus, 17U, MBM_READ_HOLDING_REGS, 50U, values, 10U));
     good(mbm_write(&bus, 17U, MBM_WRITE_REGS, 60U, values, 10U));
@@ -1578,6 +1650,19 @@ static void test_a_call_that_waits_is_left_alone(void)
     good(mbm_process(&bus));
     good(mbm_read_nb(&bus, 17U, MBM_READ_HOLDING_REGS, 50U, values, 10U));
     good(follow(100U));
+}
+
+static void test_the_callback_ends_the_wait(void)
+{
+    /* With the callback at the last byte, and without it at the next tick. */
+    begin(115200U, false);
+    latency = 1300U;
+    good(mbm_read(&bus, 17U, MBM_READ_HOLDING_REGS, 50U, values, 2U));
+    TEST_ASSERT_TRUE((now - bus_quiet) < 30U);
+
+    rx_wired = false;
+    good(mbm_read(&bus, 17U, MBM_READ_HOLDING_REGS, 50U, values, 2U));
+    TEST_ASSERT_EQUAL(HAS_RTOS, (now - bus_quiet) >= 30U);
 }
 
 static void test_a_callback_that_is_not_ours(void)
@@ -1638,7 +1723,7 @@ static void test_anything(void)
             begin(bauds[any(4U)], any(2U) == 0U);
         }
 
-        has_rtos = any(2U) == 0U;
+        rx_wired = any(2U) == 0U;
         echo     = any(2U) == 0U;
         latency  = ((7U * char_us()) / 2U) + any(20000U);
         fault    = (any(4U) == 0U) ? (fault_t)any(FAULTS) : FINE;
@@ -1807,6 +1892,7 @@ int main(void)
     RUN_TEST(test_a_job_asked_about_rarely);
     RUN_TEST(test_a_bus_that_has_a_job);
     RUN_TEST(test_a_call_that_waits_is_left_alone);
+    RUN_TEST(test_the_callback_ends_the_wait);
     RUN_TEST(test_a_callback_that_is_not_ours);
     RUN_TEST(test_a_master_without_a_driver);
     RUN_TEST(test_anything);

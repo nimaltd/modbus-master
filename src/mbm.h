@@ -151,6 +151,7 @@ typedef struct
     uint16_t           de_pin;                    /**< Its pin.                                      */
     uint16_t           gap;                       /**< The silence before a request, in ms.          */
     osal_mutex_t       mutex;                     /**< Lets one waiting call have the bus at a time. */
+    osal_sem_t         answered;                  /**< Given by mbm_irq() when the answer is in.     */
     uint16_t           *values;                   /**< Where what is read goes, the caller's.        */
     uint16_t           count;                     /**< How many.                                     */
     uint16_t           send_len;                  /**< Bytes of the request.                         */
@@ -190,7 +191,7 @@ mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_po
 
 /*****************************************************************************************************/
 /**
- * @brief Go from sending to receiving. Call it from HAL_UART_TxCpltCallback().
+ * @brief Go from sending to receiving, or wake the thread that waits. From the UART's callbacks.
  */
 void mbm_irq(mbm_t *handle);
 

@@ -299,7 +299,21 @@ Set `OSAL_RTOS` in your `osal_config.h`:
 
 `mbm_read()` and `mbm_write()` then sleep while they wait, and other threads run. Any number of threads may call them, and they take turns. A job from `mbm_read_nb()` belongs to the thread that started it, which also calls `mbm_process()`. While it runs, the others get `MBM_ERR_BUSY`.
 
-`mbm_irq()` uses nothing of the RTOS, so the UART's interrupt may have any priority.
+They look for the answer at every tick of the RTOS. To have them return the moment it is in, call `mbm_irq()` when the receiver is done as well:
+
+```c
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart == &huart1)
+    {
+        mbm_irq(&bus);
+    }
+}
+```
+
+That saves up to a tick for each request, and the next one may go out that much sooner. Bare metal, and for the `_nb` calls, it is not needed.
+
+`mbm_irq()` calls the RTOS from this second callback only. With it, FreeRTOS wants the interrupts of the UART and its DMA at priority 5 or a greater number, as CubeMX sets them. Without it, they may have any priority.
 
 Start the RTOS first. With one set, call every other function from a thread, `mbm_init()` included, and never from `main()` before the kernel starts.
 
@@ -314,7 +328,7 @@ Each has an `mbm_t` and a UART of its own, and an `if` of its own in `HAL_UART_T
 | Function | What it does |
 |---|---|
 | `mbm_err_t mbm_init(mbm_t *handle, UART_HandleTypeDef *huart, GPIO_TypeDef *de_port, uint16_t de_pin)` | Set up a bus. `NULL` and 0 for no DE pin |
-| `void mbm_irq(mbm_t *handle)` | From `HAL_UART_TxCpltCallback()` |
+| `void mbm_irq(mbm_t *handle)` | From `HAL_UART_TxCpltCallback()`, and with an RTOS from [`HAL_UART_RxCpltCallback()`](#with-an-rtos) if you like |
 | `mbm_err_t mbm_read(mbm_t *handle, uint8_t slave, mbm_function_t function, uint16_t address, uint16_t *values, uint16_t count)` | Read, and wait for it |
 | `mbm_err_t mbm_write(mbm_t *handle, uint8_t slave, mbm_function_t function, uint16_t address, const uint16_t *values, uint16_t count)` | Write, and wait for it |
 | `mbm_err_t mbm_read_nb(...)`, `mbm_err_t mbm_write_nb(...)` | The same as a job. Return at once |

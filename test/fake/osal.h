@@ -31,6 +31,21 @@
 
 /*
  * ****************************************************************************************************
+ * Macros
+ * ****************************************************************************************************
+*/
+
+#define OSAL_RTOS_NONE      1
+#define OSAL_RTOS_CMSIS_V2  3
+
+/* What osal_config.h holds in a project. With an RTOS the waits sleep, so that
+   is tested by every build but the bare ones. */
+#ifndef OSAL_RTOS
+#define OSAL_RTOS           OSAL_RTOS_CMSIS_V2
+#endif
+
+/*
+ * ****************************************************************************************************
  * Types
  * ****************************************************************************************************
 */
@@ -45,6 +60,7 @@ typedef enum
     OSAL_ERR_INVALID = 1, /**< A NULL mutex.                                      */
     OSAL_ERR_TIMEOUT = 2, /**< Another thread kept the mutex for the whole wait.  */
     OSAL_ERR_MUTEX   = 3, /**< The RTOS could not create or take the mutex.       */
+    OSAL_ERR_SEM     = 5, /**< The RTOS could not create or take the semaphore.   */
 
 } osal_err_t;
 
@@ -57,6 +73,16 @@ typedef struct
     uint8_t unused; /**< C wants a member. */
 
 } osal_mutex_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief A semaphore. The tests tell one from another by its address.
+ */
+typedef struct
+{
+    uint8_t unused; /**< C wants a member. */
+
+} osal_sem_t;
 
 /*
  * ****************************************************************************************************
@@ -87,5 +113,23 @@ osal_err_t osal_mutex_lock(osal_mutex_t *mutex, uint32_t timeout_ms);
  * @brief Give a mutex back.
  */
 void osal_mutex_unlock(osal_mutex_t *mutex);
+
+/*****************************************************************************************************/
+/**
+ * @brief Create a semaphore, empty, unless the test says it cannot be made.
+ */
+osal_err_t osal_sem_create(osal_sem_t *sem);
+
+/*****************************************************************************************************/
+/**
+ * @brief Sleep until the semaphore is given, up to timeout_ms.
+ */
+osal_err_t osal_sem_take(osal_sem_t *sem, uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Give a semaphore.
+ */
+void osal_sem_give(osal_sem_t *sem);
 
 #endif /* OSAL_H */
